@@ -7,7 +7,7 @@
 //   tsx src/buyer.ts dry <jobId>                       evaluate without acting
 //   tsx src/buyer.ts evaluate <jobId>                  evaluate, then complete or reject
 import { argv, env, exit } from "node:process";
-import { acp, CHAIN, history, log, messagesOf, statusOf } from "./acp.ts";
+import { acp, CHAIN, history, log, messagesOf, sleep, statusOf } from "./acp.ts";
 import { judge, SCHEMA, type Requirement } from "./kiosk.ts";
 import { lookupSignal } from "./telegraph.ts";
 
@@ -46,8 +46,45 @@ async function evaluate(jobId: string) {
   return { ok: !why, reason: why, d, signalFound: !!signal };
 }
 
+async function waitFor(jobId: string, type: string, minutes: number) {
+  const end = Date.now() + minutes * 60_000;
+  while (Date.now() < end) {
+    const h = history("buyer", jobId);
+    if (messagesOf(h).some((e: any) => e?.event?.type === type)) return h;
+    await sleep(10_000);
+  }
+  throw new Error(`job ${jobId}: no ${type} within ${minutes} min`);
+}
+
+function fundCapped(jobId: string, h: any) {
+  const set = [...messagesOf(h)].reverse().find((e: any) => e?.event?.type === "budget.set");
+  const budget = Number(set?.event?.amount ?? h?.budget ?? NaN);
+  if (!(budget > 0 && budget <= MAX_USD)) throw new Error(`budget ${budget} is not within the $${MAX_USD} cap; not funding`);
+  log("buyer", "funding", { jobId, budget, status: statusOf(h) });
+  log("buyer", "funded", acp("buyer", ["client", "fund", "--job-id", jobId, "--amount", String(budget), "--chain-id", CHAIN]));
+}
+
+async function settle(jobId: string) {
+  const e = await evaluate(jobId);
+  const d = e.d;
+  const reason = e.ok
+    ? `Checked: ${d.intent} answered by miner ${d.miner.id} (rank ${d.miner.rank}, epoch ${d.miner.epoch}); every answer value is grounded in the response Telegraph recorded for signal ${d.signal} (same intent and miner); receipt ${d.receipt}`
+    : `Rejected: ${e.reason}`;
+  const action = e.ok ? "complete" : "reject";
+  log("buyer", action, acp("buyer", ["client", action, "--job-id", jobId, "--chain-id", CHAIN, "--reason", reason.slice(0, 480)]));
+}
+
 async function main() {
-  if (cmd === "create" && arg) {
+  if (cmd === "run" && arg) {
+    // Create, fund once the price is proposed, wait for the delivery, check it and settle, all well inside the SLA.
+    if (!SELLER) throw new Error("set KIOSK_ADDRESS to Kiosk's agent wallet");
+    const r = acp("buyer", ["client", "create-job", "--provider", SELLER, "--offering-name", OFFERING, "--requirements", JSON.stringify({ intent: arg, params: JSON.parse(extra ?? "{}") }), "--chain-id", CHAIN]);
+    const jobId = String(r.jobId);
+    log("buyer", "job created", { jobId, intent: arg });
+    fundCapped(jobId, await waitFor(jobId, "budget.set", 5));
+    await waitFor(jobId, "job.submitted", 20);
+    await settle(jobId);
+  } else if (cmd === "create" && arg) {
     if (!SELLER) throw new Error("set KIOSK_ADDRESS to Kiosk's agent wallet");
     const params = JSON.parse(extra ?? "{}");
     const r = acp("buyer", ["client", "create-job", "--provider", SELLER, "--offering-name", OFFERING, "--requirements", JSON.stringify({ intent: arg, params }), "--chain-id", CHAIN]);
@@ -55,25 +92,14 @@ async function main() {
   } else if (cmd === "status" && arg) {
     console.log(JSON.stringify(history("buyer", arg), null, 2));
   } else if (cmd === "fund" && arg) {
-    const h = history("buyer", arg);
-    const set = [...messagesOf(h)].reverse().find((e: any) => e?.event?.type === "budget.set");
-    const budget = Number(set?.event?.amount ?? h?.budget ?? NaN);
-    if (!(budget > 0 && budget <= MAX_USD)) throw new Error(`budget ${budget} is not within the $${MAX_USD} cap; not funding`);
-    log("buyer", "funding", { jobId: arg, budget, status: statusOf(h) });
-    log("buyer", "funded", acp("buyer", ["client", "fund", "--job-id", arg, "--amount", String(budget), "--chain-id", CHAIN]));
+    fundCapped(arg, history("buyer", arg));
   } else if (cmd === "dry" && arg) {
     const e = await evaluate(arg);
     log("buyer", "dry evaluation (no action)", { ok: e.ok, reason: e.reason, signalFound: e.signalFound, miner: e.d?.miner, receipt: e.d?.receipt });
   } else if (cmd === "evaluate" && arg) {
-    const e = await evaluate(arg);
-    const d = e.d;
-    const reason = e.ok
-      ? `Checked: ${d.intent} answered by miner ${d.miner.id} (rank ${d.miner.rank}, epoch ${d.miner.epoch}); Telegraph signal ${d.signal} names the same intent and miner and recorded the same answer; receipt ${d.receipt}`
-      : `Rejected: ${e.reason}`;
-    const action = e.ok ? "complete" : "reject";
-    log("buyer", action, acp("buyer", ["client", action, "--job-id", arg, "--chain-id", CHAIN, "--reason", reason.slice(0, 480)]));
+    await settle(arg);
   } else {
-    console.error("usage: buyer.ts create <INTENT> '<params>' | status <jobId> | fund <jobId> | dry <jobId> | evaluate <jobId>");
+    console.error("usage: buyer.ts run <INTENT> '<params>' | create <INTENT> '<params>' | status <jobId> | fund <jobId> | dry <jobId> | evaluate <jobId>");
     exit(2);
   }
 }
