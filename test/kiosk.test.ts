@@ -129,3 +129,36 @@ test("real job 83089 pattern: an HTML page recorded as the response is rejected"
   };
   assert.match(judge(req, d, html)!, /no structured data/);
 });
+
+test("real jobs 83110 and 83111: answers that do not address the question are refused; 83109 passes", async () => {
+  const { answersQuestion } = await import("../src/kiosk.ts");
+  const sanctions = { params: ["name"], scored: ["matched"] };
+  const power = { params: ["node_or_zone", "interval_start"], scored: ["lmp_usd_per_mwh"] };
+  const gas = { params: ["chain"], scored: ["gas_price_gwei"] };
+  assert.match(
+    answersQuestion({ intent: "S", params: { name: "Lazarus Group" } }, { name: "eu_fsf", matched: null, matches: null, lists: null, match_score: null }, sanctions)!,
+    /name=/,
+  );
+  assert.match(
+    answersQuestion(
+      { intent: "P", params: { node_or_zone: "HB_WEST", interval_start: "2026-11-29T18:00:00Z" } },
+      { lmp_usd_per_mwh: null, node_or_zone: null, market: null, interval_start: "1796058000000", currency: "Eur" },
+      power,
+    )!,
+    /node_or_zone empty/,
+  );
+  assert.equal(
+    answersQuestion({ intent: "G", params: { chain: "base" } }, { chain: "base", gas_price_gwei: 0.006, transfer_fee_usd: null, as_of: "2026-11-30T17:20:27.000Z" }, gas),
+    null,
+  );
+  assert.equal(
+    answersQuestion(
+      { intent: "P", params: { node_or_zone: "HB_WEST", interval_start: "2026-10-31T21:15:00Z" } },
+      { lmp_usd_per_mwh: 98.5, node_or_zone: "HB_WEST", market: "real-time", interval_start: "2026-10-31T21:15:00.000Z", currency: "USD" },
+      power,
+    ),
+    null,
+  );
+  assert.match(answersQuestion({ intent: "S", params: { name: "Lazarus Group" } }, { name: "Lazarus Group", matched: null }, sanctions)!, /no value for matched/);
+  assert.equal(answersQuestion({ intent: "S", params: { name: "Lazarus Group" } }, { name: "LAZARUS GROUP", matched: true }, sanctions), null);
+});

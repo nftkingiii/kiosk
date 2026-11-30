@@ -6,7 +6,7 @@
 import { argv, env } from "node:process";
 import { acp, CHAIN, history, log, messagesOf, sleep, statusOf } from "./acp.ts";
 import { DailyCap, fulfil, judge, refuse, SCHEMA, type Requirement } from "./kiosk.ts";
-import { fetchMiners, listIntents, lookupSignal, signerFromEnv, type Bought } from "./telegraph.ts";
+import { fetchMiners, intentSpec, listIntents, lookupSignal, signerFromEnv, type Bought } from "./telegraph.ts";
 
 /** Before delivering, run the buyer's own check against Telegraph's public signal record. */
 async function selfCheck(req: Requirement, b: Bought): Promise<string | null> {
@@ -17,7 +17,9 @@ async function selfCheck(req: Requirement, b: Bought): Promise<string | null> {
     signal = await lookupSignal(b.signalHash).catch(() => null);
   }
   const d = { schema: SCHEMA, intent: req.intent, params: req.params, status: "answered", answer: b.result, answerTruncated: false, miner: { id: b.minerId }, receipt: b.receiptHash, signal: b.signalHash };
-  return judge(req, d, signal);
+  const spec = await intentSpec(req.intent);
+  if (!spec) return "could not read the intent schema";
+  return judge(req, d, signal, spec);
 }
 
 const PRICE = env.KIOSK_PRICE ?? "0.01";

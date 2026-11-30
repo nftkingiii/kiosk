@@ -1,6 +1,6 @@
 // What Kiosk sells: one Telegraph answer for any canonical intent, bought from the best live-ranked miner,
 // delivered with the receipt and signal hash so the buyer can check it against Telegraph's own record.
-import { askPaid, DEVNODE, rankFor, type Bought, type Ranked, type Signer } from "./telegraph.ts";
+import { askPaid, DEVNODE, rankFor, type Bought, type IntentSpec, type Ranked, type Signer } from "./telegraph.ts";
 
 export const SCHEMA = "kiosk/1";
 export const MAX_PARAMS_CHARS = 2000;
@@ -123,7 +123,39 @@ const canon = (v: unknown): string =>
  * The buyer's check: the delivery is for what was asked, carries a receipt, and Telegraph's public signal record
  * names the same intent and miner and stored the same response. Returns null when it passes, else the reason.
  */
-export function judge(asked: Requirement, d: any, signal: any | null): string | null {
+export function judge(asked: Requirement, d: any, signal: any | null, spec?: IntentSpec | null): string | null {
+  const why = judgeRecord(asked, d, signal);
+  if (why || !spec) return why;
+  return answersQuestion(asked, d.answer, spec);
+}
+
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (typeof a === "string" && typeof b === "string") {
+    if (a.trim().toLowerCase() === b.trim().toLowerCase()) return true;
+    const ta = Date.parse(a);
+    const tb = Date.parse(b);
+    return /\d{4}-\d\d-\d\d/.test(a) && /\d{4}-\d\d-\d\d/.test(b) && !Number.isNaN(ta) && ta === tb;
+  }
+  return canon(a) === canon(b);
+};
+
+/**
+ * Does the answer address the question? Any answer field that restates a request parameter must match what was
+ * asked, and every field Telegraph scores for this intent must carry a value. Null when it does, else the reason.
+ */
+export function answersQuestion(asked: Requirement, answer: any, spec: IntentSpec): string | null {
+  if (!answer || typeof answer !== "object") return "answer is not an object";
+  for (const p of spec.params) {
+    if (!(p in answer) || !(p in asked.params)) continue;
+    if (answer[p] === null || answer[p] === undefined) return `answer leaves ${p} empty`;
+    if (!sameValue(answer[p], asked.params[p])) return `answer is about ${p}=${JSON.stringify(answer[p]).slice(0, 60)}, asked ${JSON.stringify(asked.params[p]).slice(0, 60)}`;
+  }
+  const missing = spec.scored.filter((f) => answer[f] === null || answer[f] === undefined);
+  if (missing.length) return `answer has no value for ${missing.join(", ")}`;
+  return null;
+}
+
+function judgeRecord(asked: Requirement, d: any, signal: any | null): string | null {
   if (d?.schema !== SCHEMA) return "wrong schema";
   if (d.intent !== asked.intent) return `delivery is for ${d.intent}, asked ${asked.intent}`;
   if (canon(d.params) !== canon(asked.params)) return "delivery params differ from the request";

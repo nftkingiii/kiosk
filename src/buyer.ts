@@ -9,7 +9,7 @@
 import { argv, env, exit } from "node:process";
 import { acp, CHAIN, history, log, messagesOf, sleep, statusOf } from "./acp.ts";
 import { judge, SCHEMA, type Requirement } from "./kiosk.ts";
-import { lookupSignal } from "./telegraph.ts";
+import { intentSpec, lookupSignal } from "./telegraph.ts";
 
 const SELLER = env.KIOSK_ADDRESS ?? "";
 const OFFERING = "telegraph_ask";
@@ -42,7 +42,9 @@ async function evaluate(jobId: string) {
   if (!asked) return { ok: false, reason: "could not read our own requirement", d };
   if (!d) return { ok: false, reason: "no Kiosk delivery found", d };
   const signal = /^0x[0-9a-f]{64}$/i.test(d.signal ?? "") ? await lookupSignal(d.signal) : null;
-  const why = judge(asked, d, signal);
+  const spec = await intentSpec(asked.intent);
+  if (!spec) return { ok: false, reason: "could not read the intent schema from Telegraph", d, signalFound: !!signal };
+  const why = judge(asked, d, signal, spec);
   return { ok: !why, reason: why, d, signalFound: !!signal };
 }
 

@@ -132,6 +132,22 @@ export async function askPaid(
   };
 }
 
+/** What an intent asks for and which answer fields Telegraph scores, from the node's own intent schema. */
+export interface IntentSpec {
+  params: string[];
+  scored: string[];
+}
+
+export async function intentSpec(intent: string, http: Fetch = fetch): Promise<IntentSpec | null> {
+  const r = await http(`${DEVNODE}/engine/v1/intents/${encodeURIComponent(intent)}`, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+  if (!r?.ok) return null;
+  const j = (await r.json()) as any;
+  return {
+    params: (j.request?.params ?? []).map((p: any) => String(p.name)),
+    scored: (j.response?.fields ?? []).filter((f: any) => f.scored).map((f: any) => String(f.name)),
+  };
+}
+
 /** Telegraph's public record of a signal: which miner, which intent, and the response it stored. */
 export async function lookupSignal(hash: string, http: Fetch = fetch): Promise<any | null> {
   const r = await http(`${DEVNODE}/engine/v1/signal/${hash}`, { signal: AbortSignal.timeout(20_000) });
