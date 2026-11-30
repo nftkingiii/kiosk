@@ -39,7 +39,7 @@ test("a real Telegraph signal passes the buyer's check (key order does not matte
 });
 
 test("the buyer rejects a changed answer, the wrong miner, the wrong intent or a missing record", () => {
-  assert.match(judge(asked, { ...delivery, answer: { ...answer, lmp_usd_per_mwh: 12 } }, signal)!, /differs/);
+  assert.match(judge(asked, { ...delivery, answer: { ...answer, lmp_usd_per_mwh: 12 } }, signal)!, /not grounded/);
   assert.match(judge(asked, { ...delivery, miner: { ...delivery.miner, id: "302" } }, signal)!, /miner/);
   assert.match(judge({ ...asked, intent: "GAS_PRICE_GENERAL" }, delivery, signal)!, /delivery is for/);
   assert.match(judge(asked, { ...delivery, params: { node_or_zone: "HB_NORTH" } }, signal)!, /params/);
@@ -51,6 +51,7 @@ test("the buyer rejects a changed answer, the wrong miner, the wrong intent or a
 test("answer must be a subset of the recorded response", () => {
   assert.equal(within({ a: 1 }, { a: 1, b: 2 }), true);
   assert.equal(within({ a: 1, c: 3 }, { a: 1 }), false);
+  assert.equal(within({ a: null }, { a: 1 }), false);
   assert.equal(within({ a: 1, c: null }, { a: 1 }), true);
   assert.equal(within({ a: 1 }, "<!DOCTYPE html>"), false);
   assert.equal(within("x", "x"), true);
@@ -102,5 +103,29 @@ test("real live delivery (gas price via miner 8453) passes against its recorded 
     receipt: "0xf7fb69a817e34efd59deb53327edd4ced1ceb63b93060206966eca60df7f3b85", signal: gas.signal_hash,
   };
   assert.equal(judge(req, d, gas), null);
-  assert.match(judge(req, { ...d, answer: { ...d.answer, gas_price_gwei: 9 } }, gas)!, /differs/);
+  assert.match(judge(req, { ...d, answer: { ...d.answer, gas_price_gwei: 9 } }, gas)!, /not grounded/);
+});
+
+test("real job 83090: the node-shaped sanctions answer is grounded in the miner's raw record", () => {
+  const sig = JSON.parse(readFileSync(new URL("./fixtures/sanctions-signal.json", import.meta.url), "utf8"));
+  const req = { intent: "SANCTIONS_SCREENING_MATCH_GENERAL", params: { name: "Lazarus Group" } };
+  const d = {
+    schema: "kiosk/1", intent: req.intent, params: req.params, status: "answered", answerTruncated: false,
+    answer: { name: "Lazarus Group", matches: ["LAZARUS GROUP"], lists: ["OFAC SDN list"], match_score: 1 },
+    miner: { id: "9002", rank: 1, score: 0.197, epoch: 86 },
+    receipt: "0xc809ef135f5c1ae5f62cc3db8318c7b2afc52a4b108ec6d288dfdcec14293b97", signal: sig.signal_hash,
+  };
+  assert.equal(judge(req, d, sig), null);
+  assert.match(judge(req, { ...d, answer: { ...d.answer, matches: ["SOMEONE ELSE"] } }, sig)!, /not grounded/);
+});
+
+test("real job 83089 pattern: an HTML page recorded as the response is rejected", () => {
+  const html = { signal: { intent_id: "GAS_PRICE_GENERAL", subnet_id: "190172" }, payload: { response: "<!DOCTYPE html><title>RPC Gateway to Ethereum</title>" } };
+  const req = { intent: "GAS_PRICE_GENERAL", params: { chain: "base" } };
+  const d = {
+    schema: "kiosk/1", intent: req.intent, params: req.params, status: "answered", answerTruncated: false,
+    answer: { chain: "ethereum", gas_price_gwei: null, transfer_fee_usd: null, as_of: null },
+    miner: { id: "190172", rank: 1, score: 0.24, epoch: 86 }, receipt: H("a"), signal: H("b"),
+  };
+  assert.match(judge(req, d, html)!, /no structured data/);
 });

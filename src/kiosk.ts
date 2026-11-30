@@ -52,6 +52,8 @@ export interface Deps {
   cap: DailyCap;
   maxAskUsd: number;
   ask?: typeof askPaid;
+  /** Optional pre-delivery check; returns a reason to discard the answer, or null to deliver it. */
+  verify?: (req: Requirement, b: Bought) => Promise<string | null>;
 }
 
 export async function fulfil(req: Requirement, deps: Deps) {
@@ -68,9 +70,11 @@ export async function fulfil(req: Requirement, deps: Deps) {
     try {
       const b = await ask(deps.signer, r.minerId, req.intent, req.params, deps.maxAskUsd);
       deps.cap.add(b.costUsd);
-      if (isEmpty(b.result, req.params)) {
-        // Paid for, but nothing in it beyond our own question echoed back: try the next ranked miner.
-        attempts.push({ minerId: r.minerId, rank: r.rank, error: `empty answer (paid $${b.costUsd}, receipt ${b.receiptHash}, signal ${b.signalHash ?? "none"})` });
+      // Paid for but unusable (nothing beyond our own question, or it fails the buyer's own check against
+      // Telegraph's record): note it with its receipt and try the next ranked miner.
+      const why = isEmpty(b.result, req.params) ? "empty answer" : deps.verify ? await deps.verify(req, b) : null;
+      if (why) {
+        attempts.push({ minerId: r.minerId, rank: r.rank, error: `${why} (paid $${b.costUsd}, receipt ${b.receiptHash}, signal ${b.signalHash ?? "none"})` });
         continue;
       }
       bought = b;
@@ -106,6 +110,12 @@ export function isEmpty(result: Record<string, unknown>, params: Record<string, 
   return Object.values(result ?? {}).every((v) => v === null || v === undefined || v === "" || echoes.has(JSON.stringify(v)));
 }
 
+/** A number appears as a whole number token (not inside a longer one), as JSON or as a quoted string. */
+function numberIn(text: string, x: unknown): boolean {
+  const n = String(x).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^0-9.])${n}($|[^0-9])`).test(text);
+}
+
 const canon = (v: unknown): string =>
   JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
 
@@ -124,21 +134,31 @@ export function judge(asked: Requirement, d: any, signal: any | null): string | 
   const s = signal.signal ?? {};
   if (s.intent_id !== asked.intent) return `signal is for intent ${s.intent_id}`;
   if (String(s.subnet_id) !== String(d.miner?.id)) return `signal is from miner ${s.subnet_id}, delivery names ${d.miner?.id}`;
-  if (!d.answerTruncated && !within(d.answer, signal.payload?.response)) return "answer differs from the response Telegraph recorded";
+  const rec = signal.payload?.response;
+  if (!rec || typeof rec !== "object" || Array.isArray(rec)) return "the miner returned no structured data (Telegraph recorded a non-JSON response)";
+  if (!d.answerTruncated && !within(d.answer, rec)) return "answer is not grounded in the response Telegraph recorded";
   return null;
 }
 
 /**
- * The node may hand the caller the intent-shaped subset of what the miner returned, so every field of the answer
- * must appear with the same value in the recorded response; extra recorded fields are fine.
+ * Telegraph records the miner's raw response; the caller gets the node's intent-shaped answer built from it
+ * (fields renamed, lists flattened, a source name kept). So each answer field must either equal the recorded field
+ * of the same name, or every value inside it must appear in the recorded response. Null fields (filled in by the
+ * node for fields the miner did not send) are allowed, but at least one field must carry a value.
  */
 export function within(answer: unknown, recorded: unknown): boolean {
-  if (answer && typeof answer === "object" && !Array.isArray(answer)) {
-    if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return false;
-    // The node fills intent fields the miner did not send with null; those need not appear in the record.
-    return Object.entries(answer).every(([k, v]) =>
-      k in (recorded as any) ? canon(v) === canon((recorded as any)[k]) : v === null || v === undefined,
-    );
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return canon(answer) === canon(recorded);
+  if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return false;
+  const text = JSON.stringify(recorded).toLowerCase();
+  const leaves = (v: unknown): unknown[] => (v && typeof v === "object" ? Object.values(v).flatMap(leaves) : [v]);
+  const appears = (x: unknown) =>
+    x === null || x === undefined || typeof x === "boolean" || (typeof x === "string" ? x === "" || text.includes(x.toLowerCase()) : numberIn(text, x));
+  let valued = 0;
+  for (const [k, v] of Object.entries(answer)) {
+    if (v === null || v === undefined) continue;
+    valued++;
+    if (k in (recorded as any) && canon(v) === canon((recorded as any)[k])) continue;
+    if (!leaves(v).every(appears)) return false;
   }
-  return canon(answer) === canon(recorded);
+  return valued > 0;
 }

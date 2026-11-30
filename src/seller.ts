@@ -5,8 +5,20 @@
 //   KIOSK_SIGNER_KEY=... tsx src/seller.ts once    one pass
 import { argv, env } from "node:process";
 import { acp, CHAIN, history, log, messagesOf, sleep, statusOf } from "./acp.ts";
-import { DailyCap, fulfil, refuse } from "./kiosk.ts";
-import { fetchMiners, listIntents, signerFromEnv } from "./telegraph.ts";
+import { DailyCap, fulfil, judge, refuse, SCHEMA, type Requirement } from "./kiosk.ts";
+import { fetchMiners, listIntents, lookupSignal, signerFromEnv, type Bought } from "./telegraph.ts";
+
+/** Before delivering, run the buyer's own check against Telegraph's public signal record. */
+async function selfCheck(req: Requirement, b: Bought): Promise<string | null> {
+  if (!b.signalHash) return "no signal hash";
+  let signal = null;
+  for (let i = 0; i < 4 && !signal; i++) {
+    await sleep(3000);
+    signal = await lookupSignal(b.signalHash).catch(() => null);
+  }
+  const d = { schema: SCHEMA, intent: req.intent, params: req.params, status: "answered", answer: b.result, answerTruncated: false, miner: { id: b.minerId }, receipt: b.receiptHash, signal: b.signalHash };
+  return judge(req, d, signal);
+}
 
 const PRICE = env.KIOSK_PRICE ?? "0.01";
 const SELF = (env.KIOSK_ADDRESS ?? "").toLowerCase();
@@ -50,7 +62,7 @@ async function pass(signer: Awaited<ReturnType<typeof signerFromEnv>>, intents: 
     } else if (status === "funded" || status === "transaction") {
       if (refuse(req, intents)) continue;
       log("kiosk", "buying Telegraph answer", { id, intent: req.intent });
-      const d = await fulfil(req, { signer, miners: await fetchMiners(), cap, maxAskUsd });
+      const d = await fulfil(req, { signer, miners: await fetchMiners(), cap, maxAskUsd, verify: selfCheck });
       log("kiosk", "submitting", { id, status: d.status, miner: (d as any).miner?.id, receipt: (d as any).receipt, attempts: d.attempts.length });
       acp("kiosk", ["provider", "submit", "--job-id", id, "--deliverable", JSON.stringify(d), "--chain-id", CHAIN]);
     }
