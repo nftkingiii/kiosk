@@ -1,0 +1,13 @@
+{
+  "name": "kiosk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "seller": "tsx src/seller.ts",
+    "buyer": "tsx src/buyer.ts",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": { "tsx": "4.19.0", "viem": "2.21.0" }
+}

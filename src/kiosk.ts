@@ -1,0 +1,144 @@
+// What Kiosk sells: one Telegraph answer for any canonical intent, bought from the best live-ranked miner,
+// delivered with the receipt and signal hash so the buyer can check it against Telegraph's own record.
+import { askPaid, DEVNODE, rankFor, type Bought, type Ranked, type Signer } from "./telegraph.ts";
+
+export const SCHEMA = "kiosk/1";
+export const MAX_PARAMS_CHARS = 2000;
+export const MAX_ANSWER_CHARS = 6000;
+export const MAX_TRIES = 3;
+
+export interface Requirement {
+  intent: string;
+  params: Record<string, unknown>;
+}
+
+/** Null when acceptable, otherwise the reason Kiosk will not take the job. */
+export function refuse(req: any, intents: Set<string>): string | null {
+  if (!req || typeof req !== "object") return "requirement is not an object";
+  if (typeof req.intent !== "string" || !intents.has(req.intent)) return `unknown intent ${String(req.intent).slice(0, 60)}`;
+  if (!req.params || typeof req.params !== "object" || Array.isArray(req.params)) return "params must be an object";
+  if (JSON.stringify(req.params).length > MAX_PARAMS_CHARS) return "params too large";
+  return null;
+}
+
+/** A daily cap on Telegraph spend (test USDC), counted per UTC day. */
+export class DailyCap {
+  private day = "";
+  spent = 0;
+  constructor(
+    readonly capUsd: number,
+    private now = () => Date.now(),
+  ) {}
+  private roll() {
+    const d = new Date(this.now()).toISOString().slice(0, 10);
+    if (d !== this.day) {
+      this.day = d;
+      this.spent = 0;
+    }
+  }
+  fits(usd: number) {
+    this.roll();
+    return this.spent + usd <= this.capUsd + 1e-9;
+  }
+  add(usd: number) {
+    this.roll();
+    this.spent += usd;
+  }
+}
+
+export interface Deps {
+  signer: Signer;
+  miners: any[];
+  cap: DailyCap;
+  maxAskUsd: number;
+  ask?: typeof askPaid;
+}
+
+export async function fulfil(req: Requirement, deps: Deps) {
+  const ranked = rankFor(req.intent, deps.miners).slice(0, MAX_TRIES);
+  const attempts: { minerId: string; rank: number; error: string }[] = [];
+  let bought: Bought | undefined;
+  let used: Ranked | undefined;
+  const ask = deps.ask ?? askPaid;
+  for (const r of ranked) {
+    if (!deps.cap.fits(deps.maxAskUsd)) {
+      attempts.push({ minerId: r.minerId, rank: r.rank, error: "daily spend cap reached" });
+      break;
+    }
+    try {
+      const b = await ask(deps.signer, r.minerId, req.intent, req.params, deps.maxAskUsd);
+      deps.cap.add(b.costUsd);
+      if (isEmpty(b.result, req.params)) {
+        // Paid for, but nothing in it beyond our own question echoed back: try the next ranked miner.
+        attempts.push({ minerId: r.minerId, rank: r.rank, error: `empty answer (paid $${b.costUsd}, receipt ${b.receiptHash}, signal ${b.signalHash ?? "none"})` });
+        continue;
+      }
+      bought = b;
+      used = r;
+      break;
+    } catch (e) {
+      attempts.push({ minerId: r.minerId, rank: r.rank, error: (e as Error).message.slice(0, 200) });
+    }
+  }
+  const base = { schema: SCHEMA, intent: req.intent, params: req.params, attempts, telegraphNetwork: "Ethereum Sepolia testnet (test USDC)" };
+  if (!bought || !used) {
+    return { ...base, status: ranked.length ? "no_answer" : "no_ranked_miner", answer: null };
+  }
+  const text = JSON.stringify(bought.result);
+  const truncated = text.length > MAX_ANSWER_CHARS;
+  return {
+    ...base,
+    status: "answered",
+    answer: truncated ? text.slice(0, MAX_ANSWER_CHARS) : bought.result,
+    answerTruncated: truncated,
+    miner: { id: used.minerId, rank: used.rank, score: used.score, epoch: used.epoch },
+    receipt: bought.receiptHash,
+    signal: bought.signalHash ?? null,
+    rail: bought.rail ?? null,
+    costUsd: bought.costUsd,
+    verify: bought.signalHash ? `${DEVNODE}/engine/v1/signal/${bought.signalHash}` : null,
+  };
+}
+
+/** True when every field is null/empty or just repeats one of the request's own param values. */
+export function isEmpty(result: Record<string, unknown>, params: Record<string, unknown>): boolean {
+  const echoes = new Set(Object.values(params).map((v) => JSON.stringify(v)));
+  return Object.values(result ?? {}).every((v) => v === null || v === undefined || v === "" || echoes.has(JSON.stringify(v)));
+}
+
+const canon = (v: unknown): string =>
+  JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+
+/**
+ * The buyer's check: the delivery is for what was asked, carries a receipt, and Telegraph's public signal record
+ * names the same intent and miner and stored the same response. Returns null when it passes, else the reason.
+ */
+export function judge(asked: Requirement, d: any, signal: any | null): string | null {
+  if (d?.schema !== SCHEMA) return "wrong schema";
+  if (d.intent !== asked.intent) return `delivery is for ${d.intent}, asked ${asked.intent}`;
+  if (canon(d.params) !== canon(asked.params)) return "delivery params differ from the request";
+  if (d.status !== "answered") return `no answer (${d.status})`;
+  if (!/^0x[0-9a-f]{64}$/i.test(d.receipt ?? "")) return "no Telegraph receipt";
+  if (!/^0x[0-9a-f]{64}$/i.test(d.signal ?? "")) return "no signal hash";
+  if (!signal) return "Telegraph has no record of that signal";
+  const s = signal.signal ?? {};
+  if (s.intent_id !== asked.intent) return `signal is for intent ${s.intent_id}`;
+  if (String(s.subnet_id) !== String(d.miner?.id)) return `signal is from miner ${s.subnet_id}, delivery names ${d.miner?.id}`;
+  if (!d.answerTruncated && !within(d.answer, signal.payload?.response)) return "answer differs from the response Telegraph recorded";
+  return null;
+}
+
+/**
+ * The node may hand the caller the intent-shaped subset of what the miner returned, so every field of the answer
+ * must appear with the same value in the recorded response; extra recorded fields are fine.
+ */
+export function within(answer: unknown, recorded: unknown): boolean {
+  if (answer && typeof answer === "object" && !Array.isArray(answer)) {
+    if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return false;
+    // The node fills intent fields the miner did not send with null; those need not appear in the record.
+    return Object.entries(answer).every(([k, v]) =>
+      k in (recorded as any) ? canon(v) === canon((recorded as any)[k]) : v === null || v === undefined,
+    );
+  }
+  return canon(answer) === canon(recorded);
+}
