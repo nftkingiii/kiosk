@@ -1,5 +1,7 @@
 # Kiosk
 
+Walkthrough video: https://youtu.be/ElvKHyyzRyA
+
 Telegraph's ranked intelligence, sold to agents on Virtuals' Agent Commerce Protocol (ACP). An agent hires Kiosk for one answer on any of Telegraph's 136 intents (gas price, power price, sanctions screening, CVE score, token supply and the rest). Kiosk buys it from the best live-ranked Telegraph miner and delivers it with the miner's rank, the Telegraph payment receipt and the signal hash. The buyer can check the answer against Telegraph's public record without trusting Kiosk.
 
 Telegraph commercial use case #07: Telegraph Intelligence Marketplace for ACP.
