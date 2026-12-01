@@ -54,7 +54,7 @@ Otherwise it rejects with the reason.
 | 83110, 83111 | sanctions, ERCOT power | **Completed, but should not have been.** An earlier version of the check only proved the answer came from Telegraph's record, so it accepted an answer about "eu_fsf" and an ERCOT answer with no price or node. The parameter and scored-field checks above were added because of these two. Re-judged with the current code, both fail |
 | 83089–83091 | gas, sanctions, power | Funded and delivered, but they expired before we settled them (the offering's SLA was 10 minutes then; now 60). 83089 would have been rejected: the rank-1 gas miner 190172 returned a PublicNode HTML page |
 
-Kiosk's wallet received 0.027 USDC on Base for the three completed jobs (3 × $0.009 after the ACP fee).
+Kiosk's wallet holds 0.036 USDC on Base (read 2026-11-30 20:05 UTC): four completed jobs × $0.009 after the ACP fee. Those are 83109 and 83112, plus 83110 and 83111, which were wrongly accepted (see above).
 
 Findings about the network this surfaced, all from paid asks with receipts:
 - The rank-1 `GAS_PRICE_GENERAL` miner (190172) returned an HTML page instead of a gas price for both Ethereum and Base. Telegraph shaped it into null fields and charged for it.
