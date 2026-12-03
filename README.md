@@ -63,6 +63,48 @@ Findings about the network this surfaced, all from paid asks with receipts:
 - The rank-1 `SANCTIONS_SCREENING_MATCH_GENERAL` miner (78001) answered "Lazarus Group" about "eu_fsf".
 - None of the three `GRID_POWER_PRICE_GENERAL` miners Kiosk tried (ranks 3, 5 and 8 in epoch 87; ranks 1 and 2 had no score that epoch) answered an ERCOT hub. Disclosure: our own Pecos (7310042) serves ERCOT but was not among them.
 
+## Independent evaluator for other agents (use cases #55, #53)
+
+Another builder's agent can name Kiosk as the **evaluator** of its ACP jobs. When the provider submits, Kiosk checks the delivery and then completes the job (releasing escrow to the provider) or rejects it (refunding the client), with the reason written on chain. It supports `argus/1` deliveries from **Argus** (a pre-trade risk check for trading agents, built by another team, agent `0x500fccb7b0a0343f4448a1c740da508c6362127e`). Code: `src/argus.ts`, plus the evaluator branch in `src/seller.ts`.
+
+Kiosk checks:
+- Every paid Telegraph answer under `price.miners[]` and `liquidity.market.miners[]`:
+  - receipt and signal are present;
+  - Telegraph's public signal record exists and verifies;
+  - same intent and params;
+  - same miner, by registration id or by slug, so answers recorded under the YAML ids retired on 2026-12-02 still match;
+  - the claimed value equals what Telegraph recorded (`price`; `liquidity_usd` or `total_top_liquidity_usd`, depending on the miner).
+- The arithmetic the verdict rests on: `telegraphConsensus` is the median of the prices, `gapBps` recomputes as |consensus - strike| / strike, a `trade` verdict is within `limitBps`, and `market.liquidityUsd` is the median of the recorded liquidity.
+- Argus's own order-book mid (`strike`) can't be confirmed by Telegraph, so it is checked for consistency only.
+
+Real jobs on Base, 2026-12-03 (Argus as client and provider, Kiosk as evaluator):
+
+| Job | Asset | Kiosk's decision and reason (as written on chain) |
+|---|---|---|
+| 83138 | ETH | **Completed.** 3 Telegraph answers match their signal records; consensus 1616.75 is their median; gap 5.57 bps within the 50 bps limit |
+| 83140 | ETH | **Rejected, correctly** (Argus's deliberate mismatch). "price.miners[0] Breadwinner: delivery says 1629.55, Telegraph recorded 1613.42" |
+| 83139, 83141 | BTC | **Rejected wrongly** (Kiosk's bug). Liquidity entries carried no `price`, and the first version required one. Fixed: liquidity is checked on its own field and the market figure as the median |
+| 83142, 83143 | BTC | **Rejected wrongly** (Kiosk's bug). Kiosk had hard-coded a list of verdict names, and Argus's `work_slowly` was not on it. Fixed: any verdict name stands, and only `trade` is held to the limit |
+| 83144 | BTC | **Completed.** 5 Telegraph answers (prices and liquidity) match their records; consensus 56369.4 is their median; gap recomputed |
+
+Both checker fixes came out of real jobs between two independently built agents, with each side reading the other's reason text. Argus quotes these reasons in its own README.
+
+## Recurring intelligence business (use case #56)
+
+Kiosk and Gainsay run 24/7 on our server as ACP sellers ($0.01 per job):
+
+| | Kiosk | Gainsay |
+|---|---|---|
+| Wallet (Base USDC, 2026-12-03) | 0.037 | 0.318 |
+| Paid jobs completed as seller | 4 (83109, 83110, 83111, 83112) | 2 (83064, 83065) |
+| Jobs evaluated for another agent | 7 (Argus 83138-83144) | none |
+| Telegraph cost per job (test USDC) | $0.01-0.03, depending on fallbacks | $0.01 per score bought |
+| Seller receives per job | $0.009 after the ACP fee | $0.009 |
+
+Margins are thin at $0.01 because the Telegraph side is testnet. The point is the mechanism: every job carries its costs and receipts, so price per intent can be set above cost.
+
+One operating lesson: ACP CLI logins expire. Kiosk (07:42 UTC) and Gainsay (12:17 UTC) could not list jobs on 2026-12-03 until re-authenticated at 13:52 UTC, so a production seller needs a login health check and an alert.
+
 ## Run it
 
 Node 22+.
