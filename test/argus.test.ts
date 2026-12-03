@@ -101,3 +101,11 @@ test("liquidity values, when claimed, must equal what each miner recorded (field
   e.liquidity.market.liquidityUsd = "20000000";
   assert.ok(judgeArgus(e, records).problems.some((p) => /not the median of the recorded liquidity/.test(p)));
 });
+
+test("jobs 83142/83143: Argus's own verdicts such as work_slowly are accepted; a missing verdict is not", () => {
+  const d = clone();
+  d.verdict = "work_slowly";
+  assert.equal(judgeArgus(d, records).ok, true);
+  d.verdict = "";
+  assert.ok(judgeArgus(d, records).problems.some((p) => /verdict is missing/.test(p)));
+});

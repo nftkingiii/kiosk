@@ -151,6 +151,7 @@ export function judgeArgus(d: any, records: Map<string, any | null>, slugOf: (id
   }
   const depth = d.liquidity?.strikeDepthUsd10bps;
   if (depth !== undefined && depth !== null && !(num(depth) > 0)) problems.push("liquidity.strikeDepthUsd10bps is not a positive number");
-  if (!["trade", "hold", "reject", "block", "no_trade", "abstain"].includes(String(d.verdict))) problems.push(`unknown verdict ${d.verdict}`);
+  // Argus names its own verdicts (trade, work_slowly, ...): any non-empty verdict stands; only "trade" is bound by the limit above.
+  if (typeof d.verdict !== "string" || !d.verdict.trim()) problems.push("verdict is missing");
   return { ok: problems.length === 0, problems, answersChecked: checked, consensus, gapBps: gap };
 }
