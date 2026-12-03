@@ -65,3 +65,39 @@ test("helpers", () => {
   assert.equal(median([1, 2, 3, 4]), 2.5);
   assert.deepEqual(recordedParams('[intent] CRYPTO_PRICE_USD → {"symbol":"ETH"}'), { symbol: "ETH" });
 });
+
+// Job 83139 (3 Dec): the liquidity block exactly as Argus delivered it, with VerifyWire 5059 and TxLens 6121.
+const liquidity83139 = {
+  action: "keep", strikeDepthUsd10bps: "440014.05", slippageBps: "0.09",
+  market: {
+    intent: "LIQUIDITY_DEPTH_VERIFY_GENERAL",
+    params: { pool: "0x99ac8ca7087fa4a2a1fb6357269965a2014abc35", chain: "ethereum" },
+    liquidityUsd: "17985126.20265",
+    miners: [
+      { miner: "VerifyWire Exact Pool Liquidity", minerId: "5059", receipt: "0x96d3d4e11b1dc534b07f60050782b9179316583f4035fb1a23ae2bcaf6d21739", signal: "0xac869975a3433bfa63d7560a1ddfa6791228f1c6674985f1fc1ab38fc9fced37" },
+      { miner: "TxLens", minerId: "6121", receipt: "0xd23242e225f07dc274dfc91b96da63efc4c525382e41c5a1dec135feb39900fe", signal: "0x3819312e52b8fd7db0ea311ec60e558790d19a743cf18561b06948d9951224fb" },
+    ],
+  },
+};
+
+test("job 83139: liquidity entries without their own value pass on their records; the market figure is their median", () => {
+  const d = clone();
+  d.liquidity = structuredClone(liquidity83139);
+  const v = judgeArgus(d, records);
+  assert.deepEqual(v.problems, []);
+  assert.equal(v.answersChecked, 5);
+});
+
+test("liquidity values, when claimed, must equal what each miner recorded (field names differ per miner)", () => {
+  const d = clone();
+  d.liquidity = structuredClone(liquidity83139);
+  d.liquidity.market.miners[0].liquidityUsd = "17953910.8753";
+  d.liquidity.market.miners[1].liquidityUsd = "18016341.53";
+  assert.equal(judgeArgus(d, records).ok, true);
+  d.liquidity.market.miners[1].liquidityUsd = "19000000";
+  assert.ok(judgeArgus(d, records).problems.some((p) => /Telegraph recorded 18016341\.53/.test(p)));
+  const e = clone();
+  e.liquidity = structuredClone(liquidity83139);
+  e.liquidity.market.liquidityUsd = "20000000";
+  assert.ok(judgeArgus(e, records).problems.some((p) => /not the median of the recorded liquidity/.test(p)));
+});

@@ -41,6 +41,24 @@ const sameParams = (a: Record<string, unknown>, b: Record<string, unknown> | nul
  * Check one paid answer. `slugOf` maps a miner id (registration id since 2026-12-02) to its slug, so an answer
  * recorded under a retired YAML id still matches by slug. Returns problems; empty means the answer stands.
  */
+/** Which claimed field to compare with which recorded fields, per block. */
+export interface ValueSpec {
+  claimed: string;
+  recorded: string[];
+  /** When false, an answer that claims no value is checked on its record alone (Argus's liquidity entries). */
+  required: boolean;
+}
+export const PRICE_SPEC: ValueSpec = { claimed: "price", recorded: ["price", "price_usd"], required: true };
+export const LIQUIDITY_SPEC: ValueSpec = { claimed: "liquidityUsd", recorded: ["liquidity_usd", "total_top_liquidity_usd", "top_pool_liquidity_usd"], required: false };
+
+/** The value a signal recorded for a block, by the first recorded field present. */
+export function recordedValue(record: any | null, spec: ValueSpec): number {
+  const resp = record?.payload?.response;
+  if (!resp || typeof resp !== "object") return NaN;
+  for (const f of spec.recorded) if ((resp as any)[f] !== undefined && (resp as any)[f] !== null) return num((resp as any)[f]);
+  return NaN;
+}
+
 export function checkAnswer(
   a: MinerAnswer,
   intent: string,
@@ -48,6 +66,7 @@ export function checkAnswer(
   record: any | null,
   slugOf: (id: string) => string | undefined,
   label: string,
+  spec: ValueSpec = PRICE_SPEC,
 ): string[] {
   const p: string[] = [];
   if (!HEX.test(a.receipt ?? "")) p.push(`${label}: no Telegraph receipt`);
@@ -60,12 +79,13 @@ export function checkAnswer(
   const id = String(a.minerId ?? "");
   const sameMiner = String(s.subnet_id) === id || (!!s.miner_slug && slugOf(id) === s.miner_slug);
   if (!sameMiner) p.push(`${label}: signal is from miner ${s.subnet_id} (${s.miner_slug}), delivery names ${id}`);
-  const claimed = num(a.price);
-  const resp = record.payload?.response;
-  const recorded = resp && typeof resp === "object" ? num((resp as any).price ?? (resp as any).price_usd) : NaN;
-  if (!Number.isFinite(claimed)) p.push(`${label}: no price in the delivery`);
-  else if (!Number.isFinite(recorded)) p.push(`${label}: the recorded response has no price`);
-  else if (Math.abs(claimed - recorded) > 0.005) p.push(`${label}: delivery says ${claimed}, Telegraph recorded ${recorded}`);
+  const claimed = num((a as any)[spec.claimed]);
+  const recorded = recordedValue(record, spec);
+  const tol = Math.max(0.005, Math.abs(recorded) * 1e-9);
+  if (!Number.isFinite(claimed)) {
+    if (spec.required) p.push(`${label}: no ${spec.claimed} in the delivery`);
+  } else if (!Number.isFinite(recorded)) p.push(`${label}: the recorded response has no ${spec.recorded.join("/")}`);
+  else if (Math.abs(claimed - recorded) > tol) p.push(`${label}: delivery says ${claimed}, Telegraph recorded ${recorded}`);
   return p;
 }
 
@@ -95,10 +115,20 @@ export function judgeArgus(d: any, records: Map<string, any | null>, slugOf: (id
   });
   const liq = d.liquidity?.market;
   if (liq && Array.isArray(liq.miners)) {
+    const values: number[] = [];
     liq.miners.forEach((m: MinerAnswer, i: number) => {
-      problems.push(...checkAnswer(m, String(liq.intent ?? ""), (liq.params ?? {}) as Record<string, unknown>, records.get(m.signal ?? "") ?? null, slugOf, `liquidity.market.miners[${i}] ${m.miner ?? m.minerId}`));
+      const rec = records.get(m.signal ?? "") ?? null;
+      problems.push(...checkAnswer(m, String(liq.intent ?? ""), (liq.params ?? {}) as Record<string, unknown>, rec, slugOf, `liquidity.market.miners[${i}] ${m.miner ?? m.minerId}`, LIQUIDITY_SPEC));
+      const v = recordedValue(rec, LIQUIDITY_SPEC);
+      if (Number.isFinite(v)) values.push(v);
       checked++;
     });
+    // The market figure must be the median of what Telegraph recorded for those answers.
+    const stated = num(liq.liquidityUsd);
+    if (Number.isFinite(stated) && values.length) {
+      const med = median(values);
+      if (Math.abs(stated - med) > Math.max(0.01, med * 1e-9)) problems.push(`liquidity.market.liquidityUsd ${liq.liquidityUsd} is not the median of the recorded liquidity (${med.toFixed(2)})`);
+    }
   }
 
   // The arithmetic the verdict rests on.
