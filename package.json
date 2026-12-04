@@ -9,5 +9,5 @@
     "buyer": "tsx src/buyer.ts",
     "test": "tsx --test test/*.test.ts"
   },
-  "dependencies": { "tsx": "4.19.0", "viem": "2.21.0" }
+  "dependencies": { "tsx": "4.23.15", "viem": "2.21.0" }
 }
